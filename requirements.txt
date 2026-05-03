@@ -1,0 +1,7 @@
+flask 
+openai 
+gspread 
+google-auth 
+slack-sdk 
+python-dotenv
+groq

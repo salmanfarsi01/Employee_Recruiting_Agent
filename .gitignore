@@ -1,0 +1,25 @@
+# ──── Secrets ────
+.env
+.env.*
+
+# ──── Google credentials ────
+*.json
+# If your google creds file has a specific name, use that instead:
+# service-account-key.json
+
+# ──── Python ────
+__pycache__/
+*.pyc
+*.pyo
+venv/
+.venv/
+env/
+
+# ──── IDE / OS junk ────
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# ──── Logs ────
+*.log
