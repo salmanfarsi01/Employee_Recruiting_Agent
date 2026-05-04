@@ -5,3 +5,5 @@ google-auth
 slack-sdk 
 python-dotenv
 groq
+httpx 
+pdfplumber

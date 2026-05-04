@@ -6,7 +6,8 @@ import traceback
 from datetime import datetime
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
-
+import httpx
+import pdfplumber
 from flask import Flask, request, jsonify
 from groq import Groq
 import gspread
@@ -240,17 +241,81 @@ def parse_fields(payload: dict) -> dict:
 
     return candidate
 
+def extract_cv_text(cv_link: str) -> str:
+    """Download CV PDF and extract all text from it."""
+    if not cv_link:
+        print("No CV link provided — skipping CV extraction")
+        return ""
+    try:
+        import httpx, pdfplumber, tempfile
+
+        # Convert Google Drive share link to a direct download URL
+        if "drive.google.com" in cv_link and "/file/d/" in cv_link:
+            file_id = cv_link.split("/file/d/")[1].split("/")[0]
+            cv_link = f"https://drive.google.com/uc?export=download&id={file_id}"
+            print(f"Google Drive link converted to: {cv_link}")
+
+        print(f"Downloading CV from: {cv_link}")
+        response = httpx.get(
+            cv_link,
+            follow_redirects=True,
+            timeout=15,
+            headers={"User-Agent": "Mozilla/5.0"}
+        )
+
+        if response.status_code != 200:
+            print(f"Could not download CV — HTTP {response.status_code}")
+            print("Make sure the CV link is public (anyone with the link can view)")
+            return ""
+
+        # Save to temp file then extract text with pdfplumber
+        with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp:
+            tmp.write(response.content)
+            tmp_path = tmp.name
+
+        text_parts = []
+        with pdfplumber.open(tmp_path) as pdf:
+            print(f"CV has {len(pdf.pages)} page(s)")
+            for i, page in enumerate(pdf.pages):
+                page_text = page.extract_text()
+                if page_text:
+                    text_parts.append(page_text)
+                    print(f"  Page {i+1}: {len(page_text)} characters extracted")
+
+        os.unlink(tmp_path)
+
+        full_text = "\n".join(text_parts)
+        print(f"CV extraction complete — {len(full_text)} total characters")
+
+        if not full_text.strip():
+            print("WARNING: CV extracted but no text found — may be a scanned image PDF")
+            return ""
+
+        return full_text[:4000]  # limit keeps prompt size reasonable
+
+    except Exception as e:
+        print(f"CV extraction failed — scoring continues without it: {e}")
+        return ""
 
 # ══════════════════════════════════════════════════════════════════════════════
 # STEP 2: Score candidate with Groq AI
 # ══════════════════════════════════════════════════════════════════════════════
 
-def score_candidate(candidate: dict) -> dict:
+def score_candidate(candidate: dict, cv_text: str = "") -> dict:
     job = get_job_description(candidate["role"])
 
     must_have_text    = "\n".join(f"  {i+1}. {r}" for i, r in enumerate(job["must_have"]))
     nice_to_have_text = "\n".join(f"  - {r}"       for r in job.get("nice_to_have", []))
     red_flag_text     = "\n".join(f"  - {r}"       for r in job.get("red_flag_criteria", []))
+
+    # Build CV section for the prompt
+    cv_section = f"""
+FULL CV TEXT (extracted directly from their PDF — use this as primary evidence):
+{cv_text}
+""" if cv_text else """
+CV text could not be extracted — base your score on the pitch and stated experience only.
+Mention in your summary that the CV could not be read.
+"""
 
     prompt = f"""You are a senior recruitment specialist screening candidates for a specific role.
 
@@ -285,6 +350,8 @@ CV link:             {candidate['cv_link']}
 
 CANDIDATE PITCH (their own words):
 {candidate['pitch']}
+
+{cv_section}
 
 ════════════════════════════════════════
 INSTRUCTIONS
@@ -667,7 +734,8 @@ def test_pipeline():
         "submitted_at": datetime.utcnow().isoformat(),
     }
 
-    result        = score_candidate(fake_candidate)
+    cv_text = extract_cv_text(fake_candidate["cv_link"])
+    result  = score_candidate(fake_candidate, cv_text)
     subject, body = build_email(fake_candidate, result)
     send_email(fake_candidate["email"], subject, body)
     notify_slack(fake_candidate, result)
@@ -707,10 +775,8 @@ def candidate_intake():
 
         # Step 1 — parse
         candidate = parse_fields(payload)
-
-        # Step 2 — AI score
-        result = score_candidate(candidate)
-
+        cv_text   = extract_cv_text(candidate["cv_link"])   # ← add this
+        result    = score_candidate(candidate, cv_text)      # ← pass cv_text in
         # Step 3 — email
         subject, body = build_email(candidate, result)
         send_email(candidate["email"], subject, body)
